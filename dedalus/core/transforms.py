@@ -655,7 +655,6 @@ class ScipyRealFFT(RealFFT):
 
 
 THREADS = 256
-
 class RealFFT_kernel(RealFourierTransform):
     """Abstract base class for real-to-real FFTs using real-to-complex algorithms."""
 
@@ -687,7 +686,7 @@ class RealFFT_kernel(RealFourierTransform):
             else:
                 first_col = np.int64(jit.blockIdx.x) * tile_cols
                 first_row = np.int64(jit.blockIdx.y) * tile_rows
-                matrix_start = np.int64(jit.blockIdx.z) * rows * cols
+            matrix_start = np.int64(jit.blockIdx.z) * rows * cols
 
             for step in range(per_thread):           # read along columns
                 index = thread + step * THREADS
@@ -806,6 +805,21 @@ class RealFFT_kernel(RealFourierTransform):
 
         return pack, transpose_back
 
+    @classmethod
+    @CachedMethod
+    def _get_forward_kernels(cls, n_leading, n_grid, n_trailing, packed_len, kmax, dtype):
+        n_modes = n_grid // 2 + 1
+        scale = 1 / n_grid
+
+        if n_trailing == 1:
+            transpose = None
+            unpack = cls._unpack_kernel(packed_len, n_modes, kmax, n_leading * packed_len, scale)
+        else:
+            transpose = cls._transpose_kernel(n_leading, n_grid, n_trailing, dtype)
+            unpack = cls._transpose_unpack_kernel(n_leading, n_modes, n_trailing, packed_len, kmax, scale, dtype)
+
+        return transpose, unpack
+
 
 @register_transform(basis.RealFourier, 'cupy')
 class CupyRealFFT(RealFFT_kernel, RealFFT):
@@ -824,9 +838,14 @@ class CupyRealFFT(RealFFT_kernel, RealFFT):
         is_double = self.dtype == np.float64
         fft_type = cufft_backend.CUFFT_Z2D if is_double else cufft_backend.CUFFT_C2R
         self.plan = cufft_backend.Plan1d(self.N, fft_type, self.n_transforms)
+        forward_type = cufft_backend.CUFFT_D2Z if is_double else cufft_backend.CUFFT_R2C
+        self.forward_plan = cufft_backend.Plan1d(self.N, forward_type, self.n_transforms)
 
         self.spectrum = self.array_namespace.zeros((self.n_transforms, self.n_modes), dtype=self.complex_dtype)
         self.spectrum_reals = self.spectrum.reshape(-1).view(self.dtype)
+        # Separate buffer: backward relies on self.spectrum staying zero above Kmax
+        self.forward_spectrum = self.array_namespace.empty((self.n_transforms, self.n_modes), dtype=self.complex_dtype)
+        self.forward_spectrum_reals = self.forward_spectrum.reshape(-1).view(self.dtype)
 
         if self.n_trailing != 1:
             self.c2r_output = self.array_namespace.empty((self.n_transforms, self.N), dtype=self.dtype)
@@ -834,11 +853,16 @@ class CupyRealFFT(RealFFT_kernel, RealFFT):
     @roctx_range
     def forward(self, gdata, cdata):
         """Apply forward transform along the plan axis."""
-        axis = self.axis
-        # Call RFFT
-        temp = self.cufft.rfft(gdata, axis=axis) # Creates temporary
-        # Unpack from complex form and rescale
-        self.unpack_rescale(temp, cdata, axis, rescale=1/self.N)
+        transpose, unpack = self._get_forward_kernels(self.n_leading, self.N, self.n_trailing,
+                                                      self.M, self.Kmax, self.dtype)
+        if transpose is None:
+            self.forward_plan.fft(gdata.reshape(self.n_transforms, self.N), self.forward_spectrum,
+                                  self.cufft_backend.CUFFT_FORWARD)
+        else:
+            # c2r_output doubles as the transposed R2C input; backward fully overwrites it
+            transpose(gdata.reshape(-1), self.c2r_output.reshape(-1))
+            self.forward_plan.fft(self.c2r_output, self.forward_spectrum, self.cufft_backend.CUFFT_FORWARD)
+        unpack(self.forward_spectrum_reals, cdata.reshape(-1)) # Doesn't transpose for fast axis
 
     @roctx_range
     def backward(self, cdata, gdata):
