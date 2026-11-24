@@ -7,6 +7,7 @@ import scipy.sparse.linalg as spla
 from functools import partial
 import array_api_compat
 try:
+    import cupyx.scipy.sparse as csp
     import cupyx.scipy.sparse.linalg as cupy_spla
     cupy_available = True
 except ImportError:
@@ -272,14 +273,51 @@ class SparseInverse(SparseSolver):
     def __init__(self, matrix, array_namespace=np, solver=None):
         self.array_namespace = array_namespace
         self.solver = solver
+        # Always invert on CPU
+        self.matrix_inverse = spla.inv(matrix.tocsc())
         # Cupy conversion
-        if array_api_compat.is_numpy_namespace(array_namespace):
-            self.matrix_inverse = spla.inv(matrix.tocsc())
         if array_api_compat.is_cupy_namespace(array_namespace):
-            self.matrix_inverse = cupy_spla.inv(matrix.tocsc())
+            self.matrix_inverse = csp.csr_matrix(self.matrix_inverse)
 
     def solve(self, vector):
         return self.matrix_inverse @ vector
+
+
+@add_solver
+class DiagonalInverse(SparseSolver):
+    """Diagonal inversion solve."""
+
+    def __init__(self, matrix, array_namespace=np, solver=None):
+        self.array_namespace = array_namespace
+        self.solver = solver
+        # Check diagonal
+        diagonal = matrix.diagonal()
+        if not matrix.nnz == np.count_nonzero(diagonal):
+            raise ValueError("Matrix must be diagonal")
+        # Always invert on CPU
+        self.diagonal_inverse = (1 / diagonal)[:, None]
+        # Cupy conversion
+        if array_api_compat.is_cupy_namespace(array_namespace):
+            self.diagonal_inverse = array_namespace.asarray(self.diagonal_inverse)
+
+    def solve(self, vector):
+        return self.diagonal_inverse * vector
+
+
+class CupyCSRLSVQR(SparseSolver):
+    """"cuSolverSP CSR-LS-V-QR wrapped through cupy."""
+
+    def __init__(self, matrix, array_namespace=np, solver=None):
+        if not array_api_compat.is_cupy_namespace(array_namespace):
+            raise ValueError("Only cupy namespace is currently supported.")
+        self.matrix = csp.csr_matrix(self.matrix)
+
+    def solve(self, vector):
+        out = cupy_spla.spsolve(self.matrix, vector)
+        # Fix return shape for matrices
+        if vector.ndim == 2 and out.ndim == 1:
+            out = out[:, None]
+        return out
 
 
 @add_solver
