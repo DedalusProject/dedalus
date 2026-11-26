@@ -226,8 +226,13 @@ def custom_spsm(a, b, alpha=1.0, lower=True, unit_diag=False, transa=False, spsm
         else:
             op_a = _cusparse.CUSPARSE_OPERATION_CONJUGATE_TRANSPOSE
 
+    # rocSPARSE transposes B and C around the solve unless both are row-major (C-order)
+    row_major = _cupy.cuda.runtime.is_hip
+    if row_major:
+        b = _cupy.ascontiguousarray(b)
+
     # Prepare op_b
-    if b._f_contiguous:
+    if b._f_contiguous and not row_major:
         op_b = _cusparse.CUSPARSE_OPERATION_NON_TRANSPOSE
     elif b._c_contiguous:
         if _cusparse.get_build_version() < 11701:  # earlier than CUDA 11.6
@@ -245,18 +250,24 @@ def custom_spsm(a, b, alpha=1.0, lower=True, unit_diag=False, transa=False, spsm
     else:
         n, _ = b.shape
     c_shape = m, n
-    c = _cupy.zeros(c_shape, dtype=a.dtype, order='f')
+    c = _cupy.zeros(c_shape, dtype=a.dtype, order='C' if row_major else 'F')
 
     # Prepare descriptors and other parameters
     handle = _device.get_cusparse_handle()
-    mat_a = SpMatDescriptor.create(a)
     mat_b = DnMatDescriptor.create(b)
-    mat_c = DnMatDescriptor.create(c)
+    if row_major:
+        mat_c = DnMatDescriptor(_cusparse.createDnMat(
+            m, n, n, c.data.ptr, _dtype.to_cuda_dtype(c.dtype), _cusparse.CUSPARSE_ORDER_ROW),
+            _cusparse.dnMatGet, _cusparse.destroyDnMat)
+    else:
+        mat_c = DnMatDescriptor.create(c)
     if spsm_descr is None:
         spsm_descr = _cusparse.spSM_createDescr()
+        # rocSPARSE keeps the analysis on the SpMat descriptor (cuSPARSE on spsm_descr), so cache both
+        mat_a = SpMatDescriptor.create(a)
         new_spsm_descr = True
     else:
-        spsm_descr, buff = spsm_descr
+        spsm_descr, buff, mat_a, a = spsm_descr
         new_spsm_descr = False
     alpha = _numpy.array(alpha, dtype=c.dtype).ctypes
     cuda_dtype = _dtype.to_cuda_dtype(c.dtype)
@@ -301,7 +312,7 @@ def custom_spsm(a, b, alpha=1.0, lower=True, unit_diag=False, transa=False, spsm
         if is_b_vector:
             c = c.reshape(-1)
 
-        return c, (spsm_descr, buff)
+        return c, (spsm_descr, buff, mat_a, a)
 
     finally:
         # Destroy matrix/vector descriptors
@@ -326,7 +337,6 @@ def custom_SuperLU_solve(self, rhs, trans='N', spsm_descr=None):
     """  # NOQA
     import cupy
     from cupyx import cusparse
-    from cupyx.scipy.sparse.linalg._solve import _should_use_spsm
 
     if not isinstance(rhs, cupy.ndarray):
         raise TypeError('ojb must be cupy.ndarray')
@@ -339,7 +349,7 @@ def custom_SuperLU_solve(self, rhs, trans='N', spsm_descr=None):
     if trans not in ('N', 'T', 'H'):
         raise ValueError('trans must be \'N\', \'T\', or \'H\'')
 
-    if cusparse.check_availability('spsm') and _should_use_spsm():
+    if cusparse.check_availability('spsm'):
         def spsm(A, B, lower, transa, spsm_descr):
             return custom_spsm(A, B, lower=lower, transa=transa, spsm_descr=spsm_descr)
         sm = spsm
@@ -418,7 +428,6 @@ class CustomCupyUpperTriangularSolver:
         """
         from cupyx import cusparse
         from cupyx.scipy import sparse
-        from cupyx.scipy.sparse.linalg._solve import _should_use_spsm
         import cupy
 
         A = self.matrix
@@ -442,7 +451,7 @@ class CustomCupyUpperTriangularSolver:
         if A.dtype.char not in 'fdFD':
             raise TypeError(f'unsupported dtype (actual: {A.dtype})')
 
-        if cusparse.check_availability('spsm') and _should_use_spsm():
+        if cusparse.check_availability('spsm'):
             if not (sparse.isspmatrix_csr(A) or
                     sparse.isspmatrix_csc(A) or
                     sparse.isspmatrix_coo(A)):
