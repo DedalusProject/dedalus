@@ -287,10 +287,11 @@ class MultistepIMEX:
         # Calculate linearised F for all steps
         # As Jacobian does not change do the step-weight sum on the cotangents so can 
         # accumulate sensitivities with a single VJP
-        np.multiply(c[0][1], Y[0].data, out=self.Y_sum.data)
-        for j in range(2, sum_len + 1):
-            # Y_sum.data += c[j] * Y[j-1].data
-            axpy(a=c[j-1][j], x=Y[j-1].data, y=self.Y_sum.data)
+        if self.Y_sum.data.size:
+            np.multiply(c[0][1], Y[0].data, out=self.Y_sum.data)
+            for j in range(2, sum_len + 1):
+                # Y_sum.data += c[j] * Y[j-1].data
+                axpy(a=c[j-1][j], x=Y[j-1].data, y=self.Y_sum.data)
         for sp in subproblems:
             sp.scatter_outputs(self.Y_sum.get_subdata(sp), Y_fields)
         # Set F cotangents and clean state cotangents
@@ -900,10 +901,11 @@ class RungeKuttaIMEX:
             # Calculate linearised F for all steps
             # As Jacobian does not change do the step-weight sum on the cotangents so can 
             # accumulate sensitivities with a single VJP
-            np.multiply(k*A[i,i-1], Y[i-1].data, out=self.Y_sum.data)
-            for j in range(i+1, self.stages+1):
-                # Y_sum.data += (k * A[j,i]) * Y[j-1].data
-                axpy(a=(k*A[j,i-1]), x=Y[j-1].data, y=self.Y_sum.data)
+            if self.Y_sum.data.size:
+                np.multiply(k*A[i,i-1], Y[i-1].data, out=self.Y_sum.data)
+                for j in range(i+1, self.stages+1):
+                    # Y_sum.data += (k * A[j,i]) * Y[j-1].data
+                    axpy(a=(k*A[j,i-1]), x=Y[j-1].data, y=self.Y_sum.data)
             for field in Y_fields:
                 field.preset_layout('c')
             for sp in subproblems:
