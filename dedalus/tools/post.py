@@ -382,6 +382,8 @@ class DedalusXarrayBackend(BackendEntrypoint):
     """Xarray backend targeting Dedalus HDF5 outputs."""
 
     def open_dataset(self, filename_or_obj, *, drop_variables=None):
+        if isinstance(drop_variables, str):
+            drop_variables = [drop_variables]
         with h5py.File(filename_or_obj, 'r') as file:
             data_arrays = {}
             for dset in file['tasks'].values():
