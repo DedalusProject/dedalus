@@ -176,3 +176,20 @@ def test_spherical_output(basis, Nphi, Ntheta, Nr, k, dealias, dtype, output_sca
                     task.change_scales(output_scales)
                 assert np.allclose(task[output_layout], task_saved)
 
+
+
+@pytest.mark.parametrize('drop', ['u_mean', ['u_mean']])
+def test_xarray_drop_task_by_exact_name(tmp_path, drop):
+    import xarray
+    from dedalus.tools.post import DedalusXarrayBackend
+
+    path = tmp_path / 'analysis.h5'
+    with h5py.File(path, 'w') as file:
+        t = file.create_dataset('scales/sim_time', data=[0., 1.])
+        t.make_scale('sim_time')
+        for name in ['u', 'u_mean', 'v']:
+            task = file.create_dataset(f'tasks/{name}', data=[1., 2.])
+            task.dims[0].label = 't'
+            task.dims[0].attach_scale(t)
+    with xarray.open_dataset(path, engine=DedalusXarrayBackend, drop_variables=drop) as dataset:
+        assert set(dataset.data_vars) == {'u', 'v'}
