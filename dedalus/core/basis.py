@@ -589,6 +589,59 @@ class IntervalBasis(Basis):
         raise NotImplementedError
 
 
+class _NCCPolynomialStack:
+    """
+    The matrices S_n = (prefactor @ phi_n(J))[:rows, :cols] of a one-dimensional NCC expansion, built on demand and kept.
+
+    phi_n are the Jacobi polynomials of the argument's multiplication matrix J, from the forward recurrence that
+    clenshaw.matrix_clenshaw evaluates backward (phi_0 = f0 I, phi_{n+1} = A_n phi_n + B_n phi_{n-1}).  The NCC matrix of
+    coefficients c is then sum_n c_n S_n over the coefficients above the cutoff (matrix_clenshaw's rule).  The stack depends
+    only on the bases, the regularity and the sizes, so one stack serves every pencil, component and NCC with the same key;
+    it is sparse (phi_n is banded) and extended only as far as the largest kept coefficient.
+    """
+
+    def __init__(self, J, a, b, f0, prefactor, Nrec, Nmat, rows, cols):
+        self.A, self.B = clenshaw.jacobi_recursion(Nrec, a, b, J)
+        self.prefactor = sparse.csr_matrix(prefactor) if prefactor is not None else None
+        self.rows, self.cols = rows, cols
+        self.phi_prev = None
+        self.phi = sparse.csr_matrix(f0 * sparse.identity(Nmat))
+        self.S = []
+
+    def _extend(self, n):
+        while len(self.S) <= n:
+            k = len(self.S)
+            phi = self.phi if self.prefactor is None else self.prefactor @ self.phi
+            self.S.append(sparse.csr_matrix(phi[:self.rows, :self.cols]))
+            nxt = self.A[k] @ self.phi
+            if self.phi_prev is not None:
+                nxt = nxt + self.B[k] @ self.phi_prev
+            self.phi_prev, self.phi = self.phi, sparse.csr_matrix(nxt)
+
+    def matrix(self, c, cutoff, dtype=None):
+        c = np.asarray(c).ravel()
+        keep = np.flatnonzero(np.abs(c) > cutoff)
+        dtype = np.result_type(c.dtype, np.float64) if dtype is None else dtype
+        if not keep.size:
+            return sparse.csr_matrix((self.rows, self.cols), dtype=dtype)
+        self._extend(keep[-1])
+        matrix = c[keep[0]] * self.S[keep[0]]
+        for n in keep[1:]:
+            matrix = matrix + c[n] * self.S[n]
+        return sparse.csr_matrix(matrix, dtype=dtype)
+
+
+# Cached one-dimensional NCC polynomial stacks (_NCCPolynomialStack), keyed by bases, regularity and sizes
+_NCC_STACKS = {}
+
+
+def _ncc_stack(key, build):
+    stack = _NCC_STACKS.get(key)
+    if stack is None:
+        stack = _NCC_STACKS[key] = build()
+    return stack
+
+
 class Jacobi(IntervalBasis, metaclass=CachedClass):
     """Jacobi polynomial basis."""
 
@@ -776,13 +829,14 @@ class Jacobi(IntervalBasis, metaclass=CachedClass):
         db = int(np.round(out_basis.b - arg_basis.b))
         # Pad for dealiasing with conversion
         Nmat = 3*((N+1)//2) + min((N+1)//2, (da+db+1)//2)
-        J = arg_basis.Jacobi_matrix(size=Nmat)
-        A, B = clenshaw.jacobi_recursion(Nmat, a_ncc, b_ncc, J)
-        f0 = dedalus_sphere.jacobi.polynomials(1, a_ncc, b_ncc, 1)[0] * sparse.identity(Nmat)
-        matrix = clenshaw.matrix_clenshaw(coeffs.ravel(), A, B, f0, cutoff=cutoff)
-        convert = jacobi.conversion_matrix(Nmat, arg_basis.a, arg_basis.b, out_basis.a, out_basis.b)
-        matrix = convert @ matrix
-        return matrix[:N, :N]
+        # sum_n c_n (convert @ phi_n(J))[:N, :N]: one cached stack serves every pencil (e.g. all Fourier modes of a Cartesian problem)
+        def build():
+            J = arg_basis.Jacobi_matrix(size=Nmat)
+            f0 = dedalus_sphere.jacobi.polynomials(1, a_ncc, b_ncc, 1)[0]
+            convert = jacobi.conversion_matrix(Nmat, arg_basis.a, arg_basis.b, out_basis.a, out_basis.b)
+            return _NCCPolynomialStack(J, a_ncc, b_ncc, f0, convert, Nmat, Nmat, N, N)
+        stack = _ncc_stack(('jacobi', ncc_basis, arg_basis, out_basis, Nmat, N), build)
+        return stack.matrix(coeffs, cutoff)
 
     def derivative_basis(self, order=1):
         a = self.a + order
