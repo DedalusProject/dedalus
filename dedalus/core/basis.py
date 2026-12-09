@@ -2832,6 +2832,10 @@ class ConvertConstantAnnulus(operators.ConvertConstant, operators.PolarMOperator
             raise ValueError("This should never happen.")
 
 
+# Cached S2 NCC polynomial stacks (SphereBasis._ncc_polynomial_stack)
+_S2_NCC_STACKS = {}
+
+
 class SphereBasis(SpinBasis, metaclass=CachedClass):
 
     dim = 2
@@ -3396,44 +3400,66 @@ class SphereBasis(SpinBasis, metaclass=CachedClass):
                 operator = S(+1)**abs(order)
         return (-1)**(max(0,-order))*operator(size - 1 + max(abs(m), abs(spintotal)), m, spintotal).square.astype(np.float64)
 
+    @staticmethod
+    def _ncc_polynomial_stack(ncc_basis, arg_basis, m, spintotal_arg, spintotal_ncc, Nmat, nterms):
+        """
+        Q[n] = prefactor @ phi_n(J) for n < nterms, cached: the NCC matrix of coefficients c is sum_n c_n Q[n].
+        phi_n are the Jacobi polynomials (a = b = |spintotal_ncc|) of J = Cos on the argument's spin space, from the forward recurrence
+        that the Clenshaw sum evaluates (phi_0 = f0 I, phi_{n+1} = A_n phi_n + B_n phi_{n-1}); they depend only on the bases, m, the spins
+        and the size, so one stack serves every radial mode and component of every NCC with the same key.
+        """
+        key = (ncc_basis, arg_basis, m, spintotal_arg, spintotal_ncc, Nmat, nterms)
+        Q = _S2_NCC_STACKS.get(key)
+        if Q is None:
+            a_ncc = b_ncc = abs(spintotal_ncc)
+            J = arg_basis.operator_matrix('Cos', m, spintotal_arg, size=Nmat)
+            A, B = clenshaw.jacobi_recursion(Nmat, a_ncc, b_ncc, J)
+            f0 = dedalus_sphere.jacobi.polynomials(1, a_ncc, b_ncc, 1)[0]
+            prefactor = ncc_basis.sine_multiplication_matrix(m, spintotal_arg, spintotal_ncc, size=Nmat)
+            prefactor = prefactor.toarray() if sparse.issparse(prefactor) else np.asarray(prefactor)
+            def dense(M):
+                return M.toarray() if sparse.issparse(M) else np.asarray(M) * np.identity(Nmat)
+            Q = np.empty((nterms, Nmat, Nmat))
+            phi_prev = np.zeros((Nmat, Nmat))
+            phi = f0 * np.identity(Nmat)
+            for n in range(nterms):
+                Q[n] = prefactor @ phi
+                if n + 1 < nterms:
+                    phi, phi_prev = dense(A[n]) @ phi + dense(B[n]) @ phi_prev, phi
+            _S2_NCC_STACKS[key] = Q
+        return Q
+
     @classmethod
     def _last_axis_component_ncc_matrix(cls, subproblem, ncc_basis, arg_basis, out_basis, coeffs, ncc_comp, arg_comp, out_comp, ncc_tensorsig, arg_tensorsig, out_tensorsig, cutoff):
         m = subproblem.group[0]  # HACK
         spintotal_arg = out_basis.spintotal(arg_tensorsig, arg_comp)
         spintotal_ncc = out_basis.spintotal(ncc_tensorsig, ncc_comp)
         spintotal_out = out_basis.spintotal(out_tensorsig, out_comp)
-        # Jacobi parameters
-        a_ncc = abs(spintotal_ncc)
-        b_ncc = abs(spintotal_ncc)
         N = ncc_basis.ell_size(m)
         N0 = ncc_basis.ell_size(0)
         # Pad for dealiasing with conversion
         Nmat = 3*((N0+1)//2)
-        J = arg_basis.operator_matrix('Cos', m, spintotal_arg, size=Nmat)
-        A, B = clenshaw.jacobi_recursion(Nmat, a_ncc, b_ncc, J)
-        f0 = dedalus_sphere.jacobi.polynomials(1, a_ncc, b_ncc, 1)[0] * sparse.identity(Nmat)
-        # Sine and sign prefactors
-        prefactor = ncc_basis.sine_multiplication_matrix(m, spintotal_arg, spintotal_ncc, size=Nmat)
+        # ell_min of data is based off |m|, but ell_min of matrix takes into account |s| and |m|
+        lmin_out = max(abs(spintotal_out) - abs(m), 0)
+        lmin_arg = max(abs(spintotal_arg) - abs(m), 0)
+        def ncc_sum(c, dtype):
+            # sum_n c_n Q[n] over the coefficients above the cutoff (matrix_clenshaw's rule), placed in the (N, N) matrix
+            c = np.asarray(c).ravel()[abs(spintotal_ncc):N0]
+            keep = np.nonzero(np.abs(c) > cutoff)[0]
+            matrix = sparse.lil_matrix((N, N), dtype=dtype)
+            if keep.size:
+                Q = cls._ncc_polynomial_stack(ncc_basis, arg_basis, m, spintotal_arg, spintotal_ncc, Nmat, c.size)
+                S = np.tensordot(c[keep].astype(dtype), Q[keep], axes=(0, 0))
+                matrix[lmin_out:, lmin_arg:] = S[:N-lmin_out, :N-lmin_arg]
+            return matrix
         if ncc_basis.dtype == np.float64:
-            coeffs_cos_filter = coeffs[0].ravel()[abs(spintotal_ncc):N0]
-            coeffs_msin_filter = coeffs[1].ravel()[abs(spintotal_ncc):N0]
-            # ell_min of data is based off |m|, but ell_min of matrix takes into account |s| and |m|
-            lmin_out = max(abs(spintotal_out) - abs(m), 0)
-            lmin_arg = max(abs(spintotal_arg) - abs(m), 0 )
-            matrix_cos = sparse.lil_matrix((N, N))
-            matrix_cos[lmin_out:,lmin_arg:] = (prefactor @ clenshaw.matrix_clenshaw(coeffs_cos_filter, A, B, f0, cutoff=cutoff))[:N-lmin_out,:N-lmin_arg]
-            matrix_msin = sparse.lil_matrix((N, N))
-            matrix_msin[lmin_out:,lmin_arg:] = (prefactor @ clenshaw.matrix_clenshaw(coeffs_msin_filter, A, B, f0, cutoff=cutoff))[:N-lmin_out,:N-lmin_arg]
+            matrix_cos = ncc_sum(coeffs[0], np.float64)
+            matrix_msin = ncc_sum(coeffs[1], np.float64)
             matrix = sparse.bmat([[matrix_cos, -matrix_msin], [matrix_msin, matrix_cos]], format='csr')
             if m >= arg_basis.mmax//4:
                 matrix = matrix[::-1, ::-1] #for second half of m's, ell's go in opposite direction
         elif ncc_basis.dtype == np.complex128:
-            coeffs_filter = coeffs.ravel()[abs(spintotal_ncc):N0]
-            # ell_min of data is based off |m|, but ell_min of matrix takes into account |s| and |m|
-            lmin_out = max(abs(spintotal_out) - abs(m), 0)
-            lmin_arg = max(abs(spintotal_arg) - abs(m), 0 )
-            matrix = sparse.lil_matrix((N, N), dtype=np.complex128)
-            matrix[lmin_out:,lmin_arg:] = (prefactor @ clenshaw.matrix_clenshaw(coeffs_filter, A, B, f0, cutoff=cutoff))[:N-lmin_out,:N-lmin_arg]
+            matrix = ncc_sum(coeffs, np.complex128)
             if m < 0:
                 matrix = matrix[::-1, ::-1] #for negative m, ell's go in opposite direction
         return matrix.tocsr()
