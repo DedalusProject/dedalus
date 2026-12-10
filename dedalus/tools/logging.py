@@ -30,6 +30,8 @@ def add_stdout_handler(level, formatter=formatter):
 
 if config['logging']['stdout_level'].lower() != 'none':
     stdout_handler = add_stdout_handler(config['logging']['stdout_level'])
+else:
+    stdout_handler = None
 
 # File handler
 def add_file_handler(filename, level, formatter=formatter):
@@ -44,4 +46,5 @@ def add_file_handler(filename, level, formatter=formatter):
 
 if config['logging']['file_level'].lower() != 'none':
     file_handler = add_file_handler(config['logging']['filename'], config['logging']['file_level'])
-
+else:
+    file_handler = None
