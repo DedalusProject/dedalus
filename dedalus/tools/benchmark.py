@@ -104,6 +104,8 @@ def benchmark(array_namespace, func, args=(), kwargs=None, n_repeat=10000, *, na
     BenchmarkResult
         Benchmark results containing CPU execution times in seconds and an empty GPU timing array if using benchmark_host.
     """
+    if kwargs is None:
+        kwargs = {}
     if array_api_compat.is_numpy_namespace(array_namespace):
         result = benchmark_host(func, args=args, kwargs=kwargs, n_repeat=n_repeat, name=name, n_warmup=n_warmup, max_duration=max_duration)
         times = result.cpu_times
