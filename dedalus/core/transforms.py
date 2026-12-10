@@ -14,6 +14,7 @@ from . import basis
 from ..libraries.fftw import fftw_wrappers as fftw
 from ..tools import jacobi
 from ..tools.array import apply_matrix, apply_dense, axslice, solve_upper_sparse, apply_sparse, copyto
+from ..tools.benchmark import benchmark
 from ..tools.cache import CachedAttribute
 from ..tools.cache import CachedMethod
 from ..tools.general import float_to_complex
@@ -59,6 +60,9 @@ class SeparableTransform(Transform):
     """
 
     def __init__(self, gdata_shape, cdata_shape, axis, array_namespace, dtype):
+        xp_name = array_namespace.__name__.removeprefix("array_api_compat.")
+        if xp_name not in self.supported_namespaces:
+            raise ValueError(f"{xp_name} arrays not supported.")
         self.gdata_shape = gdata_shape
         self.cdata_shape = cdata_shape
         self.axis = axis
@@ -79,11 +83,9 @@ class SeparableTransform(Transform):
 
 
 class SeparableMatrixTransform(SeparableTransform):
-    """
-    Abstract base class for separable matrix-multiplication transforms.
+    """Abstract base class for separable matrix-multiplication transforms."""
 
-    Subclasses must set the 'forward_matrix' and 'backward_matrix' attributes during initialization.
-    """
+    supported_namespaces = ['numpy', 'cupy']
 
     def forward(self, gdata, cdata):
         """Apply forward transform along the plan axis."""
@@ -369,6 +371,8 @@ class FFTWBase:
     arrays during initialization.
     """
 
+    supported_namespaces = ['numpy']
+
     @property
     def fftw_flags(self):
         """FFTW planning flags."""
@@ -509,6 +513,8 @@ class RealFourierMMT(RealFourierTransform, SeparableMatrixTransform):
 class FFTPACKRealFFT(RealFourierTransform):
     """Real-to-real FFT using scipy.fftpack."""
 
+    supported_namespaces = ['numpy']
+
     def __init__(self, *args, **kw):
         super().__init__(*args, **kw)
         self.grid_temp = np.zeros(self.gdata_shape, dtype=self.dtype)
@@ -609,6 +615,8 @@ class RealFFT(RealFourierTransform):
 class ScipyRealFFT(RealFFT):
     """Real-to-real FFT using scipy.fft."""
 
+    supported_namespaces = ['numpy']
+
     def __init__(self, *args, **kw):
         super().__init__(*args, **kw)
         self.half_spectrum_temp = np.zeros(self.half_spectrum_shape, dtype=self.complex_dtype)
@@ -637,10 +645,12 @@ class ScipyRealFFT(RealFFT):
 class CupyRealFFT(RealFFT):
     """Real-to-real FFT using scipy.fft."""
 
+    supported_namespaces = ['cupy']
+
     def __init__(self, *args, **kw):
+        super().__init__(*args, **kw)
         import cupyx.scipy.fft as cufft
         self.cufft = cufft
-        super().__init__(*args, **kw)
         self.half_spectrum_temp = self.array_namespace.zeros(self.half_spectrum_shape, dtype=self.complex_dtype)
 
     def forward(self, gdata, cdata):
@@ -899,6 +909,8 @@ class FastCosineTransform(CosineTransform):
 class ScipyDCT(FastCosineTransform):
     """Fast cosine transform using scipy.fft."""
 
+    supported_namespaces = ['numpy']
+
     def forward(self, gdata, cdata):
         """Apply forward transform along the plan axis."""
         # Call DCT
@@ -919,6 +931,8 @@ class ScipyDCT(FastCosineTransform):
 
 class CupyDCT(FastCosineTransform):
     """Fast cosine transform using cupy fft."""
+
+    supported_namespaces = ['cupy']
 
     def __init__(self, *args, **kw):
         super().__init__(*args, **kw)
@@ -948,6 +962,8 @@ class CupyDCT(FastCosineTransform):
 #@register_transform(basis.Cosine, 'fftw')
 class FFTWDCT(FastCosineTransform, FFTWBase):
     """Fast cosine transform using FFTW."""
+
+    supported_namespaces = ['numpy']
 
     def setup_dct(self):
         """Build FFTW plan and temporary array for the plan shapes."""
@@ -1816,4 +1832,56 @@ def _backward_disk_matrix(Nc, Ng, k0, k, m):
     Qfull = np.zeros((Nc, Ng))
     Qfull[:Nc, :] = Q.astype(np.float64)
     return Qfull
+
+
+def time_transforms(transform_classes, *args, **kw):
+    results = []
+    ave_times = []
+    for transform_class in transform_classes:
+        try:
+            # Initialize transform and allocate data arrays
+            transform = transform_class(*args, **kw)
+            gdata = transform.array_namespace.zeros(transform.gdata_shape, dtype=transform.dtype)
+            cdata = transform.array_namespace.zeros(transform.cdata_shape, dtype=transform.dtype)
+            # Benchmark roundtrips
+            def roundtrip():
+                transform.backward(cdata, gdata)
+                transform.forward(gdata, cdata)
+            result, times = benchmark(transform.array_namespace, roundtrip, n_repeat=100, n_warmup=3, max_duration=0.1)
+            results.append(result)
+            ave_times.append(times.mean())
+            if ave_times[-1] == np.min(ave_times):
+                fastest_transform = transform
+            logger.debug(f"{transform_class.__name__} timings: {1e3*ave_times[-1]:.3g} ± {1e3*times.std():.2g} [{1e3*times.min():.3g}, {1e3*times.max():.3g}] ms")
+        except Exception as e:
+            logger.debug(f"{transform_class.__name__}: {e}")
+            results.append(None)
+            ave_times.append(np.inf)
+    # Return fastest transform class and timing results
+    logger.debug(f"Fastest transform: {fastest_transform.__class__.__name__} ({1e3*np.min(ave_times):.3g} ms)")
+    return results, fastest_transform
+
+
+@register_transform(basis.RealFourier, 'runtime')
+def RuntimeRealFourierTransform(*args, **kw):
+    transform_classes = [v for k, v in basis.RealFourier.transforms.items() if k != 'runtime']
+    # Todo: drop matrix transforms above some critical size
+    _, fastest_transform = time_transforms(transform_classes, *args, **kw)
+    return fastest_transform
+
+
+@register_transform(basis.ComplexFourier, 'runtime')
+def RuntimeComplexFourierTransform(*args, **kw):
+    transform_classes = [v for k, v in basis.ComplexFourier.transforms.items() if k != 'runtime']
+    # Todo: drop matrix transforms above some critical size
+    _, fastest_transform = time_transforms(transform_classes, *args, **kw)
+    return fastest_transform
+
+
+@register_transform(basis.Jacobi, 'runtime')
+def RuntimeJacobiTransform(*args, **kw):
+    transform_classes = [v for k, v in basis.Jacobi.transforms.items() if k != 'runtime']
+    # Todo: drop matrix transforms above some critical size
+    _, fastest_transform = time_transforms(transform_classes, *args, **kw)
+    return fastest_transform
 

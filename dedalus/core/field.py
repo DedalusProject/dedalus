@@ -582,7 +582,7 @@ class Field(Current):
         self.name = name
         self.tensorsig = tensorsig
         self.tensor_order = len(tensorsig)
-        self.dtype = dtype
+        self.dtype = np.dtype(dtype)
         # Build domain
         self.domain = Domain(dist, bases)
         # Set initial scales and layout

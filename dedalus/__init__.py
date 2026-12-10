@@ -8,7 +8,7 @@
 __version__ = "3.0.5"
 
 # Import custom logging to setup rootlogger
-from .tools import logging as _logging_setup
+from .tools.logging import stdout_handler, file_handler
 import logging
 logger = logging.getLogger(__name__.split('.')[-1])
 

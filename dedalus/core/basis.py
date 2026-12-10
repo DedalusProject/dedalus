@@ -674,6 +674,8 @@ class Jacobi(IntervalBasis, metaclass=CachedClass):
     @CachedMethod
     def transform_plan(self, dist, grid_shape, coeff_shape, axis, dtype):
         """Build transform plan."""
+        logger.debug(f"Building {self.__class__.__name__} transform plan")
+        logger.debug(f"(a0,b0,a,b): ({self.a0},{self.b0},{self.a},{self.b}), grid_shape: {grid_shape}, coeff_shape: {coeff_shape}, axis: {axis}, dtype: {dtype}")
         # Shortcut trivial transforms
         if grid_shape[axis] == 1 or self.size == 1:
             library = "matrix"
@@ -1096,6 +1098,8 @@ class FourierBase(IntervalBasis):
     @CachedMethod
     def transform_plan(self, dist, grid_shape, coeff_shape, axis, dtype):
         """Build transform plan."""
+        logger.debug(f"Building {self.__class__.__name__} transform plan")
+        logger.debug(f"grid_shape: {grid_shape}, coeff_shape: {coeff_shape}, axis: {axis}, dtype: {dtype}")
         # Shortcut trivial transforms
         if grid_shape[axis] == 1 or self.size == 1:
             library = "matrix"
