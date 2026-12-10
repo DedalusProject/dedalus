@@ -18,7 +18,7 @@ from ..tools.benchmark import benchmark
 from ..tools.cache import CachedAttribute
 from ..tools.cache import CachedMethod
 from ..tools.general import float_to_complex
-from ..tools.linalg_gpu import cupy_solve_upper_csr, CustomCupyUpperTriangularSolver
+from ..tools.linalg_gpu import cupy_solve_upper_csr, CupyTriangularSolver
 
 import logging
 logger = logging.getLogger(__name__.split('.')[-1])
@@ -1024,8 +1024,8 @@ class FastChebyshevTransform(JacobiTransform):
             self.resize_rescale_forward = self._resize_rescale_forward_convert
             self.resize_rescale_backward = self._resize_rescale_backward_convert
             if is_cupy:
-                # Stateful solver: keep per-plan, since its cuSPARSE analysis is sized to the RHS shape
-                self.backward_conversion_LU = CustomCupyUpperTriangularSolver(self.backward_conversion)
+                # Cache triangular solve analysis per transform plan.
+                self.backward_conversion_solver = CupyTriangularSolver(self.backward_conversion)
 
     @classmethod
     @CachedMethod
@@ -1085,7 +1085,7 @@ class FastChebyshevTransform(JacobiTransform):
             data_in[badfreq] = 0
         # Ultraspherical conversion
         if array_api_compat.is_cupy_namespace(self.array_namespace):
-            cupy_solve_upper_csr(self.backward_conversion_LU, data_in, axis, out=data_in)
+            cupy_solve_upper_csr(self.backward_conversion_solver, data_in, axis, out=data_in)
         else:
             solve_upper_sparse(self.backward_conversion, data_in, axis, out=data_in)
         # Change sign of odd modes
