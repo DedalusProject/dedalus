@@ -790,6 +790,90 @@ class RealFFT_kernel(RealFourierTransform):
         kernel = _pack[(ceil(n_elements / THREADS), 1, 1), (THREADS, 1, 1)]
         return kernel
 
+    @staticmethod
+    def _transpose_unpack_kernel(n_leading, n_modes, cols, packed_len, kmax, scale, real_type):
+        """Slow axes: transposed half spectrum (cols x n_modes), interleaved reals -> rescaled packed (packed_len x cols)."""
+        tile_rows, tile_cols = (32, 32)
+        col_shift, col_mask = tile_cols.bit_length() - 1, tile_cols - 1
+        row_shift, row_mask = tile_rows.bit_length() - 1, tile_rows - 1
+        pitch = tile_cols + 1
+        plane = tile_rows * pitch                    # real part, then imaginary part
+        per_thread = tile_rows * tile_cols // THREADS
+        n_pairs = packed_len // 2                    # every (cos, msin) row pair; zeros above kmax
+        pairs_on_grid_x = n_pairs > cols
+        mean_scale, mode_scale = scale, 2 * scale
+
+        @jit.rawkernel()
+        def transpose_unpack(spectrum, packed):
+            tile = jit.shared_memory(real_type, 2 * plane)
+            thread = np.int32(jit.threadIdx.x)
+            if pairs_on_grid_x:
+                first_mode = np.int64(jit.blockIdx.x) * tile_rows
+                first_col = np.int64(jit.blockIdx.y) * tile_cols
+            else:
+                first_col = np.int64(jit.blockIdx.x) * tile_cols
+                first_mode = np.int64(jit.blockIdx.y) * tile_rows
+            matrix = np.int64(jit.blockIdx.z)
+
+            for step in range(per_thread):           # read along modes
+                index = thread + step * THREADS
+                tile_col = index >> row_shift
+                tile_mode = index & row_mask
+                position = tile_mode * pitch + tile_col
+                mode = first_mode + tile_mode
+                col = first_col + tile_col
+                if mode <= kmax and col < cols:
+                    src = ((matrix * cols + col) * n_modes + mode) * 2
+                    tile[position] = spectrum[src]
+                    tile[plane + position] = spectrum[src + 1]
+            jit.syncthreads()
+
+            for step in range(per_thread):           # write along columns
+                index = thread + step * THREADS
+                tile_mode = index >> col_shift
+                tile_col = index & col_mask
+                position = tile_mode * pitch + tile_col
+                mode = first_mode + tile_mode
+                col = first_col + tile_col
+                if mode < n_pairs and col < cols:
+                    cos_index = (matrix * packed_len + 2 * mode) * cols + col
+                    if mode > kmax:
+                        packed[cos_index] = 0
+                        packed[cos_index + cols] = 0
+                    elif mode == 0:
+                        packed[cos_index] = tile[position] * mean_scale
+                        packed[cos_index + cols] = 0
+                    else:
+                        packed[cos_index] = tile[position] * mode_scale
+                        packed[cos_index + cols] = tile[plane + position] * mode_scale
+
+        mode_tiles = ceil(n_pairs / tile_rows)
+        col_tiles = ceil(cols / tile_cols)
+        grid = (mode_tiles, col_tiles) if pairs_on_grid_x else (col_tiles, mode_tiles)
+        kernel = transpose_unpack[(*grid, n_leading), (THREADS, 1, 1)]
+        return kernel
+
+    @staticmethod
+    def _unpack_kernel(packed_len, n_modes, kmax, n_elements, scale):
+        mean_scale, mode_scale = scale, 2 * scale
+
+        @jit.rawkernel()
+        def _unpack(spectrum, packed):
+            """Fast axis: (rows x n_modes) interleaved spectrum -> rescaled (rows x packed_len) packed."""
+            element = np.int64(jit.blockIdx.x) * np.int64(jit.blockDim.x) + np.int64(jit.threadIdx.x)
+            if element < n_elements:
+                row = element // packed_len
+                index = element - row * packed_len
+                mode = index >> 1
+                if index == 1 or mode > kmax:
+                    packed[element] = 0
+                elif mode == 0:
+                    packed[element] = spectrum[2 * row * n_modes] * mean_scale
+                else:
+                    packed[element] = spectrum[2 * (row * n_modes + mode) + (index & 1)] * mode_scale
+        kernel = _unpack[(ceil(n_elements / THREADS), 1, 1), (THREADS, 1, 1)]
+        return kernel
+
     @classmethod
     @CachedMethod
     def _get_kernels(cls, n_leading, n_grid, n_trailing, packed_len, kmax, dtype):
