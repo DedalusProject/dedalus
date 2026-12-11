@@ -259,9 +259,7 @@ def solve_upper_sparse(matrix, rhs, axis, out=None, check_shapes=False, num_thre
         # Call cython routine
         cython_linalg.solve_upper_csr(matrix.indptr, matrix.indices, matrix_data, out, axis, num_threads)
     elif array_api_compat.is_cupy_namespace(xp):
-        if not matrix._has_canonical_format: # avoid property hook (without underscore)
-            matrix.sum_duplicates()
-        linalg_gpu.cupy_solve_upper_csr(matrix, rhs, axis, out)
+        raise NotImplementedError("Use linalg_gpu.CupyTriangularSolver.solve_axis for cupy arrays (caches SpSM analysis).")
     else:
         raise ValueError("Unsupported array type")
     return out
