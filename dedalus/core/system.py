@@ -28,7 +28,7 @@ class CoeffSystem:
     data : ndarray
         Contiguous buffer for data from all subproblems
     views : dict
-        Nested dictionary of views for each subproblem and subsystem
+        Dictionary of (size, nsubsystems) views for each subproblem
 
     """
 
@@ -37,26 +37,19 @@ class CoeffSystem:
         # Build buffer
         total_size = sum(sp.LHS.shape[1]*len(sp.subsystems) for sp in subproblems)
         self.data = xp.zeros(total_size, dtype=dtype)
-        # Build views
-        i0 = i1 = 0
+        # Build views combining all subsystems as columns in a matrix
         self.views = views = {}
+        i0 = 0
         for sp in subproblems:
-            views[sp] = views_sp = {}
-            # View for each individual subsystem
-            i00 = i0
-            for ss in sp.subsystems:
-                i1 += sp.LHS.shape[1]
-                views_sp[ss] = self.data[i0:i1]
-                i0 = i1
-            i11 = i1
-            # View combining all subsystems as rows in a matrix
-            if i11 - i00 > 0:
-                views_sp[None] = self.data[i00:i11].reshape((sp.LHS.shape[1], -1))
+            i1 = i0 + sp.LHS.shape[1] * len(sp.subsystems)
+            if i1 > i0:
+                views[sp] = self.data[i0:i1].reshape((sp.LHS.shape[1], -1))
             else:
-                views_sp[None] = self.data[i00:i11].reshape((0, 0))
+                views[sp] = self.data[i0:i1].reshape((0, 0))
+            i0 = i1
 
-    def get_subdata(self, sp, ss=None):
-        return self.views[sp][ss]
+    def get_subdata(self, sp):
+        return self.views[sp]
 
 
 class FieldSystem(CoeffSystem):
