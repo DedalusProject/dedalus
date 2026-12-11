@@ -86,37 +86,35 @@ def cupy_apply_csr(matrix, array, axis, out):
 
 
 @jit.rawkernel()
-def apply_csr_mid_kernel(data, indices, indptr, x3, y3, N1, N2i, N2o, N3):
-    n1 = jit.blockIdx.x * jit.blockDim.x + jit.threadIdx.x # batch index
-    n3 = jit.blockIdx.y * jit.blockDim.y + jit.threadIdx.y # output column index
-    if n1 >= N1 or n3 >= N3:
+def apply_csr_mid_kernel(data, indices, indptr, x3, y3, N1, N2o, N3, total):
+    # One thread per output element y3[n1, i, n3]
+    thread_id = jit.blockIdx.x * jit.blockDim.x + jit.threadIdx.x
+    if thread_id >= total:
         return
-    # Loop over output rows = CSR matrix rows
-    for i in range(N2o):
-        acc = 0 * y3[n1, i, n3] # get right type
-        start = indptr[i]
-        end = indptr[i + 1]
-        for k in range(start, end):
-            j = indices[k]
-            acc += data[k] * x3[n1, j, n3]
-        y3[n1, i, n3] = acc
+    # Split thread_id into (n1, i, n3)
+    n3 = thread_id % N3
+    n1_i = thread_id // N3
+    i = n1_i % N2o
+    n1 = n1_i // N2o
+    acc = 0 * y3[n1, i, n3]  # get right type
+    # Sum over the nonzeros of row i
+    for k in range(indptr[i], indptr[i + 1]):
+        acc += data[k] * x3[n1, indices[k], n3]
+    y3[n1, i, n3] = acc
+
 
 def cupy_apply_csr_mid(matrix, array, out):
     N1, N2i, N3 = array.shape
     N2o = matrix.shape[0]
-    N1 =  cp.uint32(N1)
-    N2i =  cp.uint32(N2i)
-    N3 =  cp.uint32(N3)
-    N2o =  cp.uint32(N2o)
+    N1 = cp.uint32(N1)
+    N2o = cp.uint32(N2o)
+    N3 = cp.uint32(N3)
+    total = N1 * N2o * N3 
     # Choose thread/block config
-    threads_y = min(1024, N3) # maximize concurrency along n3
-    threads_x = 1024 // threads_y # make block have 1024 threads
-    blockdim = (threads_x, threads_y)
-    blocks_x = (N1 + threads_x - 1) // threads_x
-    blocks_y = (N3 + threads_y - 1) // threads_y
-    griddim = (blocks_x, blocks_y)
+    threads = 256
+    blocks = (total + threads - 1) // threads
     # Launch kernel
-    apply_csr_mid_kernel(griddim, blockdim, (matrix.data, matrix.indices, matrix.indptr, array, out, N1, N2i, N2o, N3))
+    apply_csr_mid_kernel((blocks,), (threads,), (matrix.data, matrix.indices, matrix.indptr, array, out, N1, N2o, N3, total))
 
 
 def custom_spsm(a, b, alpha=1.0, lower=True, unit_diag=False, transa=False, spsm_descr=None):
