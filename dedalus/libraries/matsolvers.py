@@ -340,35 +340,36 @@ class BlockInverse(BandedSolver):
     """Block inversion solve."""
 
     def __init__(self, matrix, array_namespace=np, solver=None):
-        from dedalus.tools.sparse import same_dense_block_diag
         self.array_namespace = array_namespace
-        if not array_api_compat.is_numpy_namespace(array_namespace):
-            raise ValueError("Only numpy namespace is currently supported.")
         # Check separability
         self.solver = solver
         if solver is None:
             raise ValueError("Block solver requires a solver object.")
-        if solver.domain.bases[-1].coupled:
+        if np.any(solver.problem.matrix_coupling):
             raise ValueError("Block solver requires uncoupled problems.")
-        block_size = b = len(solver.problem.variables)
+        block_size = b = sum(int(np.prod([cs.dim for cs in var.tensorsig])) for var in solver.problem.variables)
+        n = matrix.shape[0]
+        nb = n // b
         # Produce inverse
         if block_size == 1:
-            # Special-case diagonal matrices
-            self.matrix_inv_diagonal = 1 / matrix.todia().data[0]
-            self.solve = self._solve_diag
+            # Matrix is diagonal, fall back to DiagonalInverse
+            self.solve = DiagonalInverse(matrix, array_namespace, solver).solve 
         else:
             # Covert to BSR to extract blocks
             bsr_matrix = matrix.tobsr(blocksize=(b, b))
+            # Check if block diagonal
+            if not (np.array_equal(bsr_matrix.indptr, np.arange(nb+1)) and np.array_equal(bsr_matrix.indices, np.arange(nb))):
+                raise ValueError(f"Matrix is not block diagonal with {b}x{b} blocks; use another matsolver.")
             # Compute block inverses
             inv_blocks = np.linalg.inv(bsr_matrix.data)
-            self.matrix_inverse = same_dense_block_diag(list(inv_blocks), format='csr')
+            self.matrix_inverse = sp.bsr_matrix((inv_blocks, np.arange(nb), np.arange(nb+1)), shape=(n, n)).tocsr()
+            if array_api_compat.is_cupy_namespace(array_namespace):
+                import cupyx.scipy.sparse as csp
+                self.matrix_inverse = csp.csr_matrix(self.matrix_inverse)
             self.solve = self._solve_block
 
     def _solve_block(self, vector):
         return self.matrix_inverse @ vector
-
-    def _solve_diag(self, vector):
-        return self.matrix_inv_diagonal * vector
 
 
 @add_solver
