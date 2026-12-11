@@ -253,10 +253,6 @@ class AddFields(Add, FutureField):
         xp.add(arg0.data, arg1.data, out=out.data)
 
 
-# used for einsum string manipulation
-alphabet = "abcdefghijklmnopqrstuvwxy"
-
-
 class Product(Future):
 
     # Want to find some way to include this even though Product is not a MultiClass.  For now hacking into new_operand.
@@ -609,16 +605,6 @@ class DotProduct(Product, FutureField):
         broadcast_dims = np.array(self.domain.nonconstant)
         self.arg0_ghost_broadcaster = GhostBroadcaster(arg0.domain, self.dist.grid_layout, broadcast_dims)
         self.arg1_ghost_broadcaster = GhostBroadcaster(arg1.domain, self.dist.grid_layout, broadcast_dims)
-        # Compose eigsum string
-        rank0 = len(arg0.tensorsig)
-        rank1 = len(arg1.tensorsig)
-        arg1_str = alphabet[:rank0]
-        arg2_str = alphabet[rank0:rank0+rank1]
-        arg1_str = arg1_str.replace(arg1_str[indices[0]], 'z')
-        arg2_str = arg2_str.replace(arg2_str[indices[1]], 'z')
-        out_str = (arg1_str + arg2_str).replace('z', '')
-        self.einsum_str = arg1_str + '...,' + arg2_str + '...->' + out_str + '...'
-        self.einsum_path = None
 
     def _check_indices(self, arg0, arg1, indices):
         if (not isinstance(arg0, Operand)) or (not isinstance(arg1, Operand)):
@@ -673,20 +659,19 @@ class DotProduct(Product, FutureField):
         # Broadcast
         arg0_data = self.arg0_ghost_broadcaster.cast(arg0)
         arg1_data = self.arg1_ghost_broadcaster.cast(arg1)
-        # Call einsum
         if out.data.size:
-            if array_api_compat.is_cupy_namespace(xp):
-                if self.einsum_path is None:
-                    self.einsum_path = self.get_einsum_path(xp.asnumpy(arg0_data), xp.asnumpy(arg1_data))
-                # Cupy does not support output keyword
-                out.data[:] = xp.einsum(self.einsum_str, arg0_data, arg1_data, optimize=self.einsum_path)
-            else:
-                if self.einsum_path is None:
-                    self.einsum_path = self.get_einsum_path(arg0_data, arg1_data)
-                xp.einsum(self.einsum_str, arg0_data, arg1_data, out=out.data, optimize=self.einsum_path)
-
-    def get_einsum_path(self, arg0_data, arg1_data):
-        return np.einsum_path(self.einsum_str, arg0_data, arg1_data, optimize="optimal")[0]
+            # Contract with elementwise multiply-adds over the dotted index
+            rank0, rank1 = len(arg0.tensorsig), len(arg1.tensorsig)
+            # Move dotted index to array index 0
+            arg0_data = xp.moveaxis(arg0_data, self.indices[0], 0)
+            arg1_data = xp.moveaxis(arg1_data, self.indices[1], 0)
+            # Pad for correct broadcasting
+            arg0_data = arg0_data[(slice(None),) * rank0 + (None,) * (rank1 - 1)]
+            arg1_data = arg1_data[(slice(None),) + (None,) * (rank0 - 1)]
+            # Sum over the dotted index
+            xp.multiply(arg0_data[0], arg1_data[0], out=out.data)
+            for i in range(1, arg0_data.shape[0]):
+                out.data += arg0_data[i] * arg1_data[i]
 
 
 @alias("cross")
