@@ -144,58 +144,109 @@ class UmfpackFactorized(SparseSolver):
 class _SuperluFactorizedBase(SparseSolver):
     """SuperLU factorized solver base class."""
 
-    permc_spec = None
     diag_pivot_thresh = None
     relax = None
     panel_size = None
     options = {}
-    trans = "N"
 
     def __init__(self, matrix, array_namespace=np, solver=None):
         self.array_namespace = array_namespace
         self.solver = solver
+        self.is_cupy = array_api_compat.is_cupy_namespace(array_namespace)
+        # Factorize on CPU.
         if self.trans == "T":
             matrix = matrix.T
         elif self.trans == "H":
             matrix = matrix.conj().T
-        self.LU = spla.splu(matrix.tocsc(),
-                            permc_spec=self.permc_spec,
-                            diag_pivot_thresh=self.diag_pivot_thresh,
-                            relax=self.relax,
-                            panel_size=self.panel_size,
-                            options=self.options)
-        # Cupy conversion
-        if array_api_compat.is_cupy_namespace(array_namespace):
-            # Avoid cupy splu which requires GPU matrices but transfers them to factorize on CPU
-            # Run same typecheck as cupy splu
-            if matrix.dtype.char not in 'fdFD':
-                raise TypeError('Invalid dtype (actual: {})'.format(self.LU.dtype))
-            # Build cupy factorization from scipy factorization of CPU matrices
-            self.LU = cupy_spla.SuperLU(self.LU)
-            self.LU.spsm_L_descr = None
-            self.LU.spsm_U_descr = None
-            self.solve = self.cupy_solve
+        LU = spla.splu(matrix.tocsc(), permc_spec=self.permc_spec, diag_pivot_thresh=self.diag_pivot_thresh, relax=self.relax, panel_size=self.panel_size, options=self.options)
+        self.shape = LU.shape
+        self.dtype = LU.L.dtype
+        if self.is_cupy:
+            self._setup_cupy(LU)
+            self._solve = self._cupy_solve
+        else:
+            self.LU = LU
+            self._solve = self._scipy_solve
 
-    def cupy_solve(self, vector):
-        from dedalus.tools.linalg_gpu import custom_SuperLU_solve
-        return custom_SuperLU_solve(self.LU, vector, trans=self.trans)
+    def _scipy_solve(self, rhs, trans="N"):
+        """Solve using SciPy SuperLU."""
+        if trans == "C":
+            return self.LU.solve(rhs.conj(), trans="N").conj()
+        else:
+            return self.LU.solve(rhs, trans=trans)
+
+    def _setup_cupy(self, LU):
+        """Transfer triangular factors and permutations to GPU."""
+        from ..tools.linalg_gpu import CupyTriangularSolver
+        xp = self.array_namespace
+        self.L_solver = CupyTriangularSolver(LU.L, lower=True, unit_diagonal=True)
+        self.U_solver = CupyTriangularSolver(LU.U, lower=False, unit_diagonal=False)
+        def build_permutations(perm):
+            if np.array_equal(perm, np.arange(perm.size)):
+                return None, None
+            return xp.asarray(perm), xp.asarray(np.argsort(perm))
+        self.perm_r, self.perm_r_inv = build_permutations(LU.perm_r)
+        self.perm_c, self.perm_c_inv = build_permutations(LU.perm_c)
+
+    def _cupy_solve(self, rhs, trans="N"):
+        """Solve using GPU triangular factors."""
+        from ..tools.linalg_gpu import copy_permuted
+        xp = self.array_namespace
+        # Validate RHS
+        if rhs.ndim not in (1, 2):
+            raise ValueError("RHS must be 1D or 2D.")
+        if rhs.shape[0] != self.shape[0]:
+            raise ValueError("Invalid RHS shape.")
+        if not np.can_cast(rhs.dtype, self.dtype, casting="safe"):
+            raise TypeError("Incompatible RHS dtype.")
+        # Normalize to two-dimensional RHS
+        shape = rhs.shape
+        if rhs.ndim == 1:
+            rhs = rhs[:, None]
+        work = xp.empty(rhs.shape, dtype=self.dtype)
+        out = xp.empty_like(work)
+        # Select permutations and triangular solve ordering
+        conjugate = trans in ("C", "H") and self.dtype.kind == "c"
+        if trans in ("N", "C"):
+            perm_in = self.perm_r_inv
+            perm_out = self.perm_c
+            first = self.L_solver
+            second = self.U_solver
+            factor_trans = "N"
+        elif trans in ("T", "H"):
+            perm_in = self.perm_c_inv
+            perm_out = self.perm_r
+            first = self.U_solver
+            second = self.L_solver
+            factor_trans = "T"
+        else:
+            raise ValueError(f"Invalid transpose mode: {trans}")
+        # Permute RHS, solve triangular systems, and permute solution
+        copy_permuted(rhs, work, perm_in, conjugate)
+        first.solve(work, trans=factor_trans, out=out)
+        second.solve(out, trans=factor_trans, out=work)
+        copy_permuted(work, out, perm_out, conjugate)
+        return out.reshape(shape)
 
     def solve(self, vector):
-        return self.LU.solve(vector, trans=self.trans)
+        """Solve the original system."""
+        return self._solve(vector, trans=self.trans)
 
-    def solve_H(self,vector):
+    def solve_H(self, vector):
+        """Solve the Hermitian transpose of the original system."""
         if self.trans == "N":
-            return self.LU.solve(vector, trans="H")
+            return self._solve(vector, trans="H")
         elif self.trans == "H":
-            return self.LU.solve(vector)
+            return self._solve(vector, trans="N")
         elif self.trans == "T":
-            return np.conj(self.LU.solve(np.conj(vector)))
+            return self._solve(vector, trans="C")
 
 
 @add_solver
 class SuperluNaturalFactorized(_SuperluFactorizedBase):
     """SuperLU factorized solve with 'NATURAL' column permutation."""
     permc_spec = "NATURAL"
+    trans = "N"
 
 
 @add_solver
@@ -209,6 +260,7 @@ class SuperluNaturalFactorizedTranspose(_SuperluFactorizedBase):
 class SuperluColamdFactorized(_SuperluFactorizedBase):
     """SuperLU factorized solve with 'COLAMD' column permutation."""
     permc_spec = "COLAMD"
+    trans = "N"
 
 
 @add_solver
@@ -304,13 +356,14 @@ class DiagonalInverse(SparseSolver):
         return self.diagonal_inverse * vector
 
 
+@add_solver
 class CupyCSRLSVQR(SparseSolver):
     """"cuSolverSP CSR-LS-V-QR wrapped through cupy."""
 
     def __init__(self, matrix, array_namespace=np, solver=None):
         if not array_api_compat.is_cupy_namespace(array_namespace):
             raise ValueError("Only cupy namespace is currently supported.")
-        self.matrix = csp.csr_matrix(self.matrix)
+        self.matrix = csp.csr_matrix(matrix)
 
     def solve(self, vector):
         out = cupy_spla.spsolve(self.matrix, vector)
