@@ -552,3 +552,14 @@ def cupy_solve_upper_csr_last(matrix, array, out):
 def cupy_solve_upper_csr_mid(matrix, array, out):
     """Solve upper triangular CSR matrix along middle axis of 3D array."""
     raise NotImplementedError
+
+
+if cupy_available:
+    cross_kernel = cp.ElementwiseKernel(
+        'T a0, T a1, T a2, T b0, T b1, T b2', 'T c0, T c1, T c2',
+        'c0 = a1*b2 - a2*b1; c1 = a2*b0 - a0*b2; c2 = a0*b1 - a1*b0',
+        'dedalus_cross')
+
+def cupy_cross(a, b, out):
+    """return out = cross(a, b)"""
+    cross_kernel(a[0], a[1], a[2], b[0], b[1], b[2], out[0], out[1], out[2])

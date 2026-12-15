@@ -27,6 +27,7 @@ from ..tools.exceptions import NonlinearOperatorError
 from ..tools.exceptions import SymbolicParsingError
 from ..tools.exceptions import SkipDispatchException
 from ..tools.general import unify_attributes, DeferredTuple
+from ..tools.linalg_gpu import cupy_cross
 
 # Public interface
 __all__ = ['Add',
@@ -721,10 +722,13 @@ class CrossProduct(Product, FutureField):
             self.operate = self.operate_left_handed
 
     def operate_right_handed(self, out):
+        xp = self.array_namespace
         arg0, arg1 = self.args
         out.preset_layout(arg0.layout)
         arg0_data = self.arg0_ghost_broadcaster.cast(arg0)
         arg1_data = self.arg1_ghost_broadcaster.cast(arg1)
+        if array_api_compat.is_cupy_namespace(xp):
+            return cupy_cross(arg0_data, arg1_data, out.data)
         data00, data01, data02 = arg0_data[0], arg0_data[1], arg0_data[2]
         data10, data11, data12 = arg1_data[0], arg1_data[1], arg1_data[2]
         ne.evaluate("data01*data12 - data02*data11", out=out.data[0])
@@ -732,10 +736,13 @@ class CrossProduct(Product, FutureField):
         ne.evaluate("data00*data11 - data01*data10", out=out.data[2])
 
     def operate_left_handed(self, out):
+        xp = self.array_namespace
         arg0, arg1 = self.args
         out.preset_layout(arg0.layout)
         arg0_data = self.arg0_ghost_broadcaster.cast(arg0)
         arg1_data = self.arg1_ghost_broadcaster.cast(arg1)
+        if array_api_compat.is_cupy_namespace(xp):
+            return cupy_cross(arg1_data, arg0_data, out.data)
         data00, data01, data02 = arg0_data[0], arg0_data[1], arg0_data[2]
         data10, data11, data12 = arg1_data[0], arg1_data[1], arg1_data[2]
         ne.evaluate("data02*data11 - data01*data12", out=out.data[0])
