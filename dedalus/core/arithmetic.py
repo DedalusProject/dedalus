@@ -569,12 +569,29 @@ class Product(Future):
         if axis > 0:
             G = self.Gamma(A_tensorsig, B_tensorsig, C_tensorsig, A_group, B_group, C_group, axis-1)
         # Apply Q
-        cs = self.dist.get_coordsystem(axis)
-        cs_axis = self.dist.get_axis(cs)
-        subaxis = axis - cs_axis
-        QA = cs.backward_intertwiner(subaxis, len(A_tensorsig), A_group[cs_axis:]).T
-        QB = cs.backward_intertwiner(subaxis, len(B_tensorsig), B_group[cs_axis:]).T
-        QC = cs.forward_intertwiner(subaxis, len(C_tensorsig), C_group[cs_axis:])
+        if len(set(A_tensorsig)) > 1 or len(set(B_tensorsig)) > 1 or len(set(C_tensorsig)) > 1:
+            raise NotImplementedError("Gamma not implemented for multiple coordsystems.")
+        if len(A_tensorsig):
+            csA = A_tensorsig[0]
+        else:
+            csA =  self.dist.get_coordsystem(axis)
+        if len(B_tensorsig):
+            csB = B_tensorsig[0]
+        else:
+            csB =  self.dist.get_coordsystem(axis)
+        if len(C_tensorsig):
+            csC = C_tensorsig[0]
+        else:
+            csC =  self.dist.get_coordsystem(axis)
+        csA_axis = self.dist.get_axis(csA)
+        csB_axis = self.dist.get_axis(csB)
+        csC_axis = self.dist.get_axis(csC)
+        csA_subaxis = axis - csA_axis
+        csB_subaxis = axis - csB_axis
+        csC_subaxis = axis - csC_axis
+        QA = csA.backward_intertwiner(csA_subaxis, len(A_tensorsig), A_group[csA_axis:]).T
+        QB = csB.backward_intertwiner(csB_subaxis, len(B_tensorsig), B_group[csB_axis:]).T
+        QC = csC.forward_intertwiner(csC_subaxis, len(C_tensorsig), C_group[csC_axis:])
         Q = kron(QA, QB, QC)
         G = (Q @ G.ravel()).reshape(G.shape)
         return G
