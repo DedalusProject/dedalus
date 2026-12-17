@@ -247,6 +247,14 @@ class Basis:
         return cls.ncc_matrix(ncc_basis, arg_basis, out_basis, coeffs.ravel(), cutoff=cutoff)
 
     @classmethod
+    def _shared_ncc_component_key(cls, subproblem, ncc_comp, arg_comp, out_comp, cutoff):
+        """
+        Key on which component NCC matrices are shared between subproblems of a product.
+        Return None to rebuild the matrix for every subproblem (default).
+        """
+        return None
+
+    @classmethod
     def ncc_matrix(cls, ncc_basis, arg_basis, out_basis, coeffs, cutoff=1e-6):
         """Build NCC matrix via direct summation."""
         N = len(coeffs)
@@ -313,7 +321,14 @@ class Basis:
                                 raise NotImplementedError()
                             matrix = coeffs[ncc_comp].ravel()[0] * sparse.eye(M, N)
                         else:
-                            matrix = cls._last_axis_component_ncc_matrix(subproblem, ncc_basis, arg_basis, out_basis, coeffs[ncc_comp].squeeze(), ncc_comp, arg_comp, out_comp, ncc.tensorsig, operand.tensorsig, product.tensorsig, cutoff=ncc_cutoff)
+                            # Share component matrices between subproblems when the basis allows it
+                            key = cls._shared_ncc_component_key(subproblem, ncc_comp, arg_comp, out_comp, ncc_cutoff)
+                            if key is not None and key in product._ncc_component_matrices:
+                                matrix = product._ncc_component_matrices[key]
+                            else:
+                                matrix = cls._last_axis_component_ncc_matrix(subproblem, ncc_basis, arg_basis, out_basis, coeffs[ncc_comp].squeeze(), ncc_comp, arg_comp, out_comp, ncc.tensorsig, operand.tensorsig, product.tensorsig, cutoff=ncc_cutoff)
+                                if key is not None:
+                                    product._ncc_component_matrices[key] = matrix
                             # Domains with real Fourier bases require kroneckering the Jacobi NCC matrix up to match the subsystem shape including the sin and cos parts of RealFourier data
                             # This fix assumes the Jacobi basis is on the last axis
                             if matrix.shape != (M,N):
@@ -2449,6 +2464,11 @@ class AnnulusBasis(PolarBasis, metaclass=CachedClass):
         E = dedalus_sphere.shell.operator(2, self.radii, 'E', self.alpha)
         operator = E**dk
         return operator(self.n_size(0), self.k).square.astype(np.float64)
+
+    @classmethod
+    def _shared_ncc_component_key(cls, subproblem, ncc_comp, arg_comp, out_comp, cutoff):
+        # Radial NCC matrices are independent of m and the operand/output components
+        return (ncc_comp, cutoff)
 
     @classmethod
     def _last_axis_component_ncc_matrix(cls, subproblem, ncc_basis, arg_basis, out_basis, coeffs, ncc_comp, arg_comp, out_comp, ncc_tensorsig, arg_tensorsig, out_tensorsig, cutoff=1e-6):

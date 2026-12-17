@@ -381,6 +381,8 @@ class Product(Future):
             self._ncc_data = ncc.allgather_data()
         else:
             self._ncc_data = ncc
+        # Reset component matrices shared between subproblems
+        self._ncc_component_matrices = {}
 
     def store_ncc_matrices(self, vars, subproblems, **kw):
         self.prep_nccs(vars)
