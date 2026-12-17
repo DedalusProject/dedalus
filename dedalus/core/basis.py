@@ -2798,10 +2798,12 @@ class AnnulusBasis(PolarBasis, metaclass=CachedClass):
         radial_factor = (self.dR/position)**(self.k)
         return radial_factor*dedalus_sphere.jacobi.polynomials(self.n_size(0), a, b, native_position)
 
-    @CachedMethod
-    def operator_matrix(self,op,m,spintotal, size=None):
+    def operator_matrix(self, op, m, spintotal, size=None):
+        if size is None:
+            size = self.n_size(m)
         ms = m + spintotal
         if op[-1] in ['+', '-']:
+            # Depends on m and spintotal only through (p, |ms|)
             o = op[:-1]
             p = int(op[-1]+'1')
             if ms == 0:
@@ -2809,7 +2811,18 @@ class AnnulusBasis(PolarBasis, metaclass=CachedClass):
             elif ms < 0:
                 p = -p
                 ms = -ms
-            operator = dedalus_sphere.shell.operator(2, self.radii, o, self.alpha)(p,ms)
+            return self._operator_matrix(o, p, ms, size)
+        elif op == 'L':
+            # Depends on m and spintotal only through ms
+            return self._operator_matrix(op, None, ms, size)
+        else:
+            # Independent of m and spintotal
+            return self._operator_matrix(op, None, None, size)
+
+    @CachedMethod
+    def _operator_matrix(self, op, p, ms, size):
+        if p is not None:
+            operator = dedalus_sphere.shell.operator(2, self.radii, op, self.alpha)(p, ms)
         elif op == 'L':
             D = dedalus_sphere.shell.operator(2, self.radii, 'D', self.alpha)
             if ms < 0:
@@ -2818,22 +2831,29 @@ class AnnulusBasis(PolarBasis, metaclass=CachedClass):
                 operator = D(-1, ms+1) @ D(+1, ms)
         else:
             operator = dedalus_sphere.shell.operator(2, self.radii, op, self.alpha)
-        if size is None:
-            size = self.n_size(m)
         return operator(size, self.k).square.astype(np.float64)
 
     def jacobi_conversion(self, m, dk, size=None):
-        AB = dedalus_sphere.shell.operator(2, self.radii, 'AB', self.alpha)
-        operator = AB**dk
         if size is None:
             size = self.n_size(m)
-        return operator(size, self.k).square.astype(np.float64)
+        # Independent of m
+        return self._jacobi_conversion(dk, size)
 
     @CachedMethod
+    def _jacobi_conversion(self, dk, size):
+        AB = dedalus_sphere.shell.operator(2, self.radii, 'AB', self.alpha)
+        operator = AB**dk
+        return operator(size, self.k).square.astype(np.float64)
+
     def conversion_matrix(self, m, spintotal, dk):
+        # Independent of m and spintotal
+        return self._conversion_matrix(dk)
+
+    @CachedMethod
+    def _conversion_matrix(self, dk):
         E = dedalus_sphere.shell.operator(2, self.radii, 'E', self.alpha)
         operator = E**dk
-        return operator(self.n_size(m), self.k).square.astype(np.float64)
+        return operator(self.n_size(0), self.k).square.astype(np.float64)
 
     @classmethod
     def _last_axis_component_ncc_matrix(cls, subproblem, ncc_basis, arg_basis, out_basis, coeffs, ncc_comp, arg_comp, out_comp, ncc_tensorsig, arg_tensorsig, out_tensorsig, cutoff=1e-6):
