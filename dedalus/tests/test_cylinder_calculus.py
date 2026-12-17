@@ -182,6 +182,49 @@ def test_curl_vector(Nz, Nphi, Nr, alpha, k, dealias, dtype, basis):
     assert np.allclose(u['g'], u_true)
 
 
+@pytest.mark.parametrize('h_first', [False, True])
+@pytest.mark.parametrize('flip', [False, True])
+@pytest.mark.parametrize('dtype', dtype_range)
+def test_curl_vector_orientation(h_first, flip, dtype):
+    """Curl for both factor orderings and both handedness choices."""
+    cz = coords.Coordinate('z')
+    cp = coords.PolarCoordinates('phi', 'r')
+    right_handed = cp.right_handed ^ flip
+    if h_first:
+        c = coords.DirectProduct(cp, cz, right_handed=right_handed)
+    else:
+        c = coords.DirectProduct(cz, cp, right_handed=right_handed)
+    d = distributor.Distributor(c)
+    bz = basis.Fourier(cz, 8, bounds=(0, length), dtype=dtype)
+    bp = basis.DiskBasis(cp, (16, 8), dtype=dtype, radius=radius_disk)
+    if h_first:
+        b = (bp, bz)
+        phi, r, z = d.local_grids(*b)
+    else:
+        b = (bz, bp)
+        z, phi, r = d.local_grids(*b)
+    x, y = cp.cartesian(phi, r)
+    iz = c.subaxis_by_cs[cz]
+    ih = c.subaxis_by_cs[cp]
+    shape = np.broadcast(z, phi, r).shape
+    def vector(vx, vy, vz):
+        # Cartesian components to stored components in product ordering
+        out = np.zeros((3,) + shape, dtype=dtype)
+        out[ih] = - np.sin(phi) * vx + np.cos(phi) * vy
+        out[ih+1] = np.cos(phi) * vx + np.sin(phi) * vy
+        out[iz] = vz
+        return out
+    kz = 4 * np.pi / length
+    v = field.Field(dist=d, tensorsig=(c,), bases=b, dtype=dtype)
+    v['g'] = vector(0, 4*x**3 + 3*y**2, x*y*np.sin(kz*z))
+    u = operators.Curl(v).evaluate()
+    u_true = vector(x*np.sin(kz*z), -y*np.sin(kz*z), 12*x**2)
+    # Reversing the handedness reverses the 1D axis relative to the disk orientation
+    if flip:
+        u_true = - u_true
+    assert np.allclose(u['g'], u_true)
+
+
 @pytest.mark.parametrize('Nz', Nz_range)
 @pytest.mark.parametrize('Nphi', Nphi_range)
 @pytest.mark.parametrize('Nr', Nr_range)

@@ -2124,7 +2124,10 @@ class CartesianSkew(Skew):
         factors = [sparse.identity(cs.dim, format='csr') for cs in self.operand.tensorsig]
         factors.append(sparse.identity(subproblem.coeff_size(self.domain), format='csr'))
         # Substitute skew matrix
-        skew = np.array([[0, -1,], [1, 0]])
+        if self.coordsys.right_handed:
+            skew = np.array([[0, -1,], [1, 0]])
+        else:
+            skew = np.array([[0, 1,], [-1, 0]])
         factors[self.index] = skew
         return reduce(sparse.kron, factors, 1).tocsr()
 
@@ -2137,8 +2140,12 @@ class CartesianSkew(Skew):
         if arg.data.size:
             sx = axslice(self.index, 0, 1)
             sy = axslice(self.index, 1, 2)
-            out.data[sx] = - arg.data[sy]
-            out.data[sy] = arg.data[sx]
+            if self.coordsys.right_handed:
+                out.data[sx] = - arg.data[sy]
+                out.data[sy] = arg.data[sx]
+            else:
+                out.data[sx] = arg.data[sy]
+                out.data[sy] = - arg.data[sx]
 
 
 class SpinSkew(Skew):
@@ -2467,11 +2474,11 @@ class DirectProductGradient(Gradient):
         return tuple(bases)
 
     def matrix_dependence(self, *vars):
-        arg_vals = [arg.matrix_dependence(self, *vars) for arg in self.args]
+        arg_vals = [arg.matrix_dependence(*vars) for arg in self.args]
         return np.logical_or.reduce(arg_vals)
 
     def matrix_coupling(self, *vars):
-        arg_vals = [arg.matrix_coupling(self, *vars) for arg in self.args]
+        arg_vals = [arg.matrix_coupling(*vars) for arg in self.args]
         return np.logical_or.reduce(arg_vals)
 
     def subproblem_matrix(self, subproblem):
@@ -3780,78 +3787,95 @@ class DirectProductCurl(Curl):
         # Get components
         comps = [DirectProductComponent(operand, index=index, comp=cs) for cs in coordsys.coordsystems]
         if comps[0].tensorsig[index].dim == 1 and comps[1].tensorsig[index].dim == 2:
-            az = 0
             uz, uh = comps
             cz, ch = coordsys.coordsystems
-        elif comps[0].dim == 2 and comps[1].dim == 1:
-            az = 2
+            self.h_first = False
+        elif comps[0].tensorsig[index].dim == 2 and comps[1].tensorsig[index].dim == 1:
             uh, uz = comps
             ch, cz = coordsys.coordsystems
+            self.h_first = True
         else:
             raise ValueError("DirectProductCurl is only implemented for direct product of 1D and 2D coordinate systems.")
-        # Compute curl components
+        # Build curl components
         # curl = ex*(dy(uz) - dz(uy)) + ey*(dz(ux) - dx(uz)) + ez*(dx(uy) - dy(ux))
         #      = ex*dy(uz) - ex*dz(uy) + ey*dz(ux) - ey*dx(uz) + ez*dx(uy) - ez*dy(ux)
         #      = dz(ux*ey - uy*ex) + (ex*dy - ey*dx)(uz)
         #      = dz(skew(uh)) - skew(grad_h(uz)) - ez*div(skew(uh))
-        ez1 = operand.dist.VectorField(cz, name='ez', dtype=operand.dtype)
-        ez1['g'][0] = 1
-        ez3 = operand.dist.VectorField(coordsys, name='ez', dtype=operand.dtype)
-        ez3['g'][az] = 1
-        # This requires transposing different coordsystems, which is not yet supported
-        #curl_h = Differentiate(Skew(uh, index=index), cz) - ez1@TransposeComponents(Skew(Gradient(uz, ch), index=0), indices=(0,index+1))
-        #curl_z = - Divergence(TransposeComponents(ez3*Skew(uh, index=index), indices=(0,index+1)), index=0)
-        curl_h = Differentiate(Skew(uh), cz) - Skew(Gradient(ez1@uz, ch), index=0)
-        curl_z = - ez3*Divergence(Skew(uh))
-        # Hack to get multiplication by identity working for matrix constuction
-        if isinstance(ch, coords.PolarCoordinates):
-            bases = operand.domain.get_basis(ch).radial_basis
+        uz = CartesianComponent(uz, index=0, comp=cz.coords[0])
+        skew_uh = Skew(uh)
+        if coordsys.right_handed == ch.right_handed:
+            curl_h = - Skew(Gradient(uz, ch), index=0) + Differentiate(skew_uh, cz)
+            curl_z = - Divergence(skew_uh)
         else:
-            bases = None
-        I = operand.dist.IdentityTensor(ch, coordsys, bases=bases, dtype=operand.dtype)
-        arg = I @ curl_h + curl_z
-        if coordsys.curvilinear == coordsys.right_handed:
-            # Skew implements the correct thing by default for left-handed curvilinear
-            # and right-handed Cartesian coordinate systems
-            arg *= -1
-        LinearOperator.__init__(self, arg, out=out)
+            curl_h = Skew(Gradient(uz, ch), index=0) - Differentiate(skew_uh, cz)
+            curl_z = Divergence(skew_uh)
+        if self.h_first:
+            args = (curl_h, curl_z)
+        else:
+            args = (curl_z, curl_h)
+        # Convert to common bases
+        bases = self._build_bases(operand, *args)
+        args = [convert(arg, bases) for arg in args]
+        # Treat as passthrough operator
+        LinearOperator.__init__(self, *args, out=out)
         self.index = index
         self.coordsys = coordsys
         # LinearOperator requirements
         self.operand = operand
         # FutureField requirements
-        self.domain = arg.domain
-        self.tensorsig = arg.tensorsig
-        self.dtype = arg.dtype
-        self.expression_matrices = arg.expression_matrices
+        self.domain = Domain(operand.dist, bases)
+        self.tensorsig = operand.tensorsig
+        self.dtype = operand.dtype
+
+    def _build_bases(self, *args):
+        """Build output bases."""
+        return DirectProductGradient._build_bases(self, *args)
 
     def matrix_dependence(self, *vars):
-        return self.args[0].matrix_dependence(*vars)
+        arg_vals = [arg.matrix_dependence(*vars) for arg in self.args]
+        return np.logical_or.reduce(arg_vals)
 
     def matrix_coupling(self, *vars):
-        return self.args[0].matrix_coupling(*vars)
+        arg_vals = [arg.matrix_coupling(*vars) for arg in self.args]
+        return np.logical_or.reduce(arg_vals)
 
     def subproblem_matrix(self, subproblem):
         """Build operator matrix for a specific subproblem."""
-        pass
+        return sparse.vstack([arg.expression_matrices(subproblem, [self.operand])[self.operand] for arg in self.args])
 
     def check_conditions(self):
         """Check that operands are in a proper layout."""
-        # Any layout (addition is done)
-        return True
+        # Require operands to be in same layout
+        arg0, arg1 = self.args
+        return (arg0.layout is arg0.layout)
 
     def enforce_conditions(self):
         """Require operands to be in a proper layout."""
-        # Any layout (addition is done)
-        pass
+        # Require operands to be in same layout
+        if self.h_first:
+            curl_h, curl_z = self.args
+        else:
+            curl_z, curl_h = self.args
+        # Pick layout closer to coeff space
+        layout = min((arg.layout for arg in self.args), key=lambda l: l.index)
+        for arg in self.args:
+            arg.change_layout(layout)
 
     def operate(self, out):
         """Perform operation."""
-        # OPTIMIZE: this has an extra copy
-        arg0 = self.args[0]
+        if self.h_first:
+            curl_h, curl_z = self.args
+        else:
+            curl_z, curl_h = self.args
         # Set output layout
-        out.preset_layout(arg0.layout)
-        np.copyto(out.data, arg0.data)
+        out.preset_layout(curl_h.layout)
+        # Copy operand data to output components
+        if self.h_first:
+            out.data[0:2] = curl_h.data
+            out.data[2] = curl_z.data
+        else:
+            out.data[0] = curl_z.data
+            out.data[1:3] = curl_h.data
 
 
 class SphericalCurl(Curl, SphericalEllOperator):

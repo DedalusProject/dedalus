@@ -99,6 +99,8 @@ class Coordinate(SeparableIntertwiners):
 class DirectProduct(SeparableIntertwiners, CoordinateSystem):
 
     def __init__(self, *coordsystems, right_handed=None):
+        if len(coordsystems) < 2:
+            raise ValueError("DirectProduct requires multiple coordinate systems.")
         for cs in coordsystems:
             if not isinstance(cs, SeparableIntertwiners):
                 raise NotImplementedError("Direct products only implemented for separable intertwiners.")
@@ -108,11 +110,13 @@ class DirectProduct(SeparableIntertwiners, CoordinateSystem):
             raise ValueError("Cannot repeat coordinates in DirectProduct.")
         self.dim = sum(cs.dim for cs in coordsystems)
         if self.dim == 3:
-            if self.curvilinear:
-                if right_handed is None:
-                    right_handed = False
-            else:
-                if right_handed is None:
+            if right_handed is None:
+                # Inherit orientation from 2D factor if possible
+                planar = [cs for cs in coordsystems if cs.dim == 2]
+                if planar:
+                    right_handed = planar[0].right_handed
+                else:
+                    # Assume true
                     right_handed = True
             self.right_handed = right_handed
 
@@ -166,7 +170,7 @@ class CartesianCoordinates(SeparableIntertwiners, CoordinateSystem):
         self.names = names
         self.dim = len(names)
         self.coords = tuple(Coordinate(name, cs=self) for name in names)
-        if self.dim == 3:
+        if self.dim in (2, 3):
             self.right_handed = right_handed
         self.default_nonconst_groups = (1,) * self.dim
 
@@ -207,6 +211,7 @@ class S2Coordinates(SeparableIntertwiners, CurvilinearCoordinateSystem):
 
     spin_ordering = (-1, +1)
     dim = 2
+    right_handed = False
     default_nonconst_groups = (0, 1) # ell=0 has different validity
 
     def __init__(self, azimuth, colatitude):
@@ -261,6 +266,7 @@ class PolarCoordinates(SeparableIntertwiners, CurvilinearCoordinateSystem):
 
     spin_ordering = (-1, +1)
     dim = 2
+    right_handed = False
     default_nonconst_groups = (0, 0)
 
     def __init__(self, azimuth, radius):
