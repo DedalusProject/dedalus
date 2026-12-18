@@ -29,7 +29,7 @@ The generalized tau method modifies the PDE to be:
 
 where :math:`\tau` is an undetermined constant and :math:`P(x)` is a specified polynomial.
 If :math:`P(x)` is a polynomial of degree :math:`N`, then the modified equation also has an exact polynomial solution :math:`u_N(x)` that is also of degree :math:`N`.
-For instance, taking :math:`P(x) = x^2`, the modified PDE has the solution :math:`u_2(x) = (x^2 + 2 x + 2) / 2`` with :math:`\tau = 1 / 2`.
+For instance, taking :math:`P(x) = x^2`, the modified PDE has the solution :math:`u_2(x) = (x^2 + 2 x + 2) / 2` with :math:`\tau = 1 / 2`.
 The *classical tau method* picks the tau polynomials to be the Chebyshev polynomials, :math:`P(x) = T_N(x)`, but the generalized method allows more freedom in picking :math:`P(x)`, as we'll see below.
 
 Systems in first-order form
@@ -198,7 +198,7 @@ Summary
 To summarize, the main points regarding tau formulations are:
 
 1. To impose PDEs in Dedalus v3, you need to add tau fields (which are supported on the boundary) to your problem formulation.
-2. You need the same number and type of tau fields as boundary conditions (e.g. 2 vector tau fields if you have two velocity-vector boundary conditions).
+2. You need the same number and type of tau fields as boundary conditions (e.g. two vector tau fields if you have two velocity-vector boundary conditions).
 3. For problems in Cartesian geometries, annuli, and spherical shells, we recommend a first-order-style implementation of the tau terms. Note that this only requires defining first-order substitutions that include tau terms, rather than increasing the problem size with first-order variables, as in Dedalus v2.
 4. For problems in the disk and ball, only a single tau term is needed for second-order elliptic/parabolic problems, and no first-order substitutions are necessary.
 
