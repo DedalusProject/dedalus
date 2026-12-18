@@ -2310,7 +2310,7 @@ class Skew(LinearOperator, metaclass=MultiClass):
         output_bases = []
         coordsys = operand.tensorsig[index]
         for basis in input_bases:
-            if (basis.coordsys is coordsys) or (basis.coord in coordsys.coords):
+            if (basis.coordsys is coordsys) or (basis.coordsys in coordsys.coords):
                 output_bases.append(basis.skew_basis())
             else:
                 output_bases.append(basis)
@@ -2615,7 +2615,7 @@ class CartesianGradient(Gradient):
         input_bases = operand.domain.bases
         output_bases = []
         for basis in input_bases:
-            if basis.coord is coordsys or basis.coord in coordsys.coords:
+            if basis.coordsys in coordsys.coords:
                 output_bases.append(basis.gradient_basis())
             else:
                 output_bases.append(basis)
@@ -2624,7 +2624,7 @@ class CartesianGradient(Gradient):
     def _convert_args(self, coordsys, args, bases):
         converted_args = []
         for coord, arg in zip(coordsys.coords, args):
-            arg_bases = [b for b in bases if b.coord != coord]
+            arg_bases = [b for b in bases if b.coordsys is not coord]
             converted_args.append(convert(arg, arg_bases))
         return converted_args
 
@@ -3323,7 +3323,7 @@ class PolarGradient(Gradient, PolarMOperator):
 
     @staticmethod
     def _output_basis(input_basis):
-        return input_basis.derivative_basis(1)
+        return input_basis.gradient_basis()
 
     def check_conditions(self):
         """Check that operands are in a proper layout."""
@@ -3510,7 +3510,7 @@ class SphericalGradient(Gradient, SphericalEllOperator):
 
     @staticmethod
     def _output_basis(input_basis):
-        return input_basis.derivative_basis(1)
+        return input_basis.gradient_basis()
 
     def check_conditions(self):
         """Check that operands are in a proper layout."""
@@ -3591,7 +3591,7 @@ class CartesianComponent(CartCompBase):
         input_bases = operand.domain.bases
         output_bases = []
         for basis in input_bases:
-            if basis.coord is comp:
+            if basis.coordsys is comp:
                 output_bases.append(basis.component_basis())
             else:
                 output_bases.append(basis)

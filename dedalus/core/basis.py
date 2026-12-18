@@ -107,6 +107,18 @@ class Basis:
     def __init__(self, coords):
         self.coords = coords
 
+    def gradient_basis(self):
+        """Output basis for the gradient component along this basis's coordinate."""
+        return self
+
+    def component_basis(self):
+        """Output basis when taking the Cartesian component along this basis's coordinate."""
+        return self
+
+    def skew_basis(self):
+        """Output basis for skew along this basis's coordinate."""
+        return self
+
     @CachedMethod
     def domain(self, dist):
         return Domain(dist, (self,))
@@ -793,6 +805,9 @@ class Jacobi(IntervalBasis, metaclass=CachedClass):
         b = self.b + order
         return self.clone_with(a=a, b=b)
 
+    def gradient_basis(self):
+        return self.derivative_basis(1)
+
 
 def Legendre(*args, **kw):
     return Jacobi(*args, a=0, b=0, **kw)
@@ -1054,15 +1069,6 @@ class FourierBase(IntervalBasis):
         return self
 
     def derivative_basis(self, order=1):
-        return self
-
-    def gradient_basis(self):
-        return self
-
-    def component_basis(self):
-        return self
-
-    def skew_basis(self):
         return self
 
     def elements_to_groups(self, grid_space, elements):
@@ -1643,9 +1649,6 @@ class ParityBase(FourierBase):
         else:
             raise ValueError(f"Invalid derivative order: {order}")
 
-    def gradient_basis(self):
-        return self
-
     def component_basis(self):
         return self.opposite_parity()
 
@@ -2096,6 +2099,9 @@ class AverageOddParity(operators.Average, operators.SpectralOperator1D):
 
 
 class MultidimensionalBasis(Basis):
+
+    def gradient_basis(self):
+        return self.derivative_basis(1)
 
     def forward_transform(self, field, axis, gdata, cdata):
         subaxis = axis - field.dist.get_basis_axis(self)
@@ -2984,9 +2990,6 @@ class DiskBasis(PolarBasis, metaclass=CachedClass):
                 return self.clone_with(shape=shape, k=k)
         return NotImplemented
 
-    def skew_basis(self):
-        return self
-
     def global_grid_radius(self, dist, scale):
         r = self.radial_COV.problem_coord(self._native_radius_grid(scale))
         return reshape_vector(r, dim=dist.dim, axis=dist.get_basis_axis(self)+1)
@@ -3362,6 +3365,9 @@ class SphereBasis(SpinBasis, metaclass=CachedClass):
     def latitude_basis(self):
         shape = (1, self.shape[1])
         return self.clone_with(shape=shape)
+
+    def gradient_basis(self):
+        return self
 
     def matrix_dependence(self, matrix_coupling):
         matrix_dependence = matrix_coupling.copy()
@@ -3942,7 +3948,7 @@ class SphereGradient(operators.Gradient, operators.SeparableSphereOperator):
         self.coordsys = coordsys
         self.operand = operand
         self.input_basis = operand.domain.get_basis(coordsys)
-        self.output_basis = self.input_basis
+        self.output_basis = self._output_basis(self.input_basis)
         self.first_axis = self.dist.first_axis(self.input_basis)
         self.last_axis = self.dist.last_axis(self.input_basis)
         # FutureField requirements
@@ -3952,7 +3958,7 @@ class SphereGradient(operators.Gradient, operators.SeparableSphereOperator):
 
     @staticmethod
     def _output_basis(input_basis):
-        return input_basis
+        return input_basis.gradient_basis()
 
     def spinindex_out(self, spinindex_in):
         # Spinorder: -, +
