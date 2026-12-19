@@ -229,13 +229,20 @@ def test_vector_prod_vector(Nz, Nphi, Nr, alpha, k, dealias, dtype, basis, ncc_f
 @pytest.mark.parametrize('ncc_first', [True, False])
 def test_vector_dot_vector(Nz, Nphi, Nr, alpha, k, dealias, dtype, basis, ncc_first):
     c, d, b, z, phi, r, x, y = basis(Nz, Nphi, Nr, alpha, k, dealias, dtype)
-    f = d.Field(bases=b[1].radial_basis)
+    f1 = d.Field(bases=b[1].radial_basis)
+    f2 = d.Field(bases=b[1].radial_basis)
     g = d.Field(bases=b)
-    f.preset_scales(dealias)
+    f1.preset_scales(dealias)
+    f2.preset_scales(dealias)
     g.preset_scales(dealias)
-    f['g'] = r**4
+    f1['g'] = r**4
+    f2['g'] = r**2 - 0.5*r**4
     g['g'] = 3*x**2 + 2*y + x*np.sin(4*np.pi*z/length)
-    u = operators.Gradient(f, c).evaluate()
+    gf1 = operators.Gradient(f1, c).evaluate()
+    gf2 = operators.Gradient(f2, c).evaluate()
+    u = gf1
+    gf1['g'][1] += gf2['g'][2]
+    gf1['g'][2] -= gf2['g'][1]
     v = operators.Gradient(g, c).evaluate()
     vars = [v]
     if ncc_first:
